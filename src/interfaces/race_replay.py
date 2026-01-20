@@ -42,6 +42,10 @@ class F1RaceReplayWindow(arcade.Window):
         self.total_laps = total_laps
         self.has_weather = any("weather" in frame for frame in frames) if frames else False
         self.visible_hud = visible_hud # If it displays HUD or not (leaderboard, controls, weather, etc)
+        # Tyre degradation visualization (requires tyre_life + max_tyre_life_map)
+        self.show_tyre_degradation = True
+        self.show_tyre_life_number = True
+        self.max_tyre_life_map = getattr(frames, "max_tyre_life_map", None)  # defensive (won't exist)
 
         # Rotation (degrees) to apply to the whole circuit around its centre
         self.circuit_rotation = circuit_rotation

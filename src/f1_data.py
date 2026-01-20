@@ -48,6 +48,7 @@ def _process_single_driver(args):
     drs_all = []
     throttle_all = []
     brake_all = []
+    tyre_life_all = []
 
     total_dist_so_far = 0.0
 
@@ -57,6 +58,11 @@ def _process_single_driver(args):
         lap_tel = lap.get_telemetry()
         lap_number = lap.LapNumber
         tyre_compund_as_int = get_tyre_compound_int(lap.Compound)
+        # TyreLife (stint age in laps) from FastF1 laps data; may be missing for some seasons/sessions.
+        try:
+            tyre_life_start = float(lap["TyreLife"]) if pd.notna(lap.get("TyreLife")) else np.nan
+        except Exception:
+            tyre_life_start = np.nan
 
         if lap_tel.empty:
             continue
@@ -71,6 +77,12 @@ def _process_single_driver(args):
         drs_lap = lap_tel["DRS"].to_numpy()
         throttle_lap = lap_tel["Throttle"].to_numpy()
         brake_lap = lap_tel["Brake"].to_numpy().astype(float)
+        # Smooth within-lap tyre life using RelativeDistance (0..1), if we have a base TyreLife.
+        # This yields a dynamic, per-frame value suitable for UI visualization.
+        if np.isnan(tyre_life_start):
+            tyre_life_lap = np.full_like(t_lap, np.nan, dtype=float)
+        else:
+            tyre_life_lap = tyre_life_start + rd_lap.astype(float)
 
         # race distance = distance before this lap + distance within this lap
         race_d_lap = total_dist_so_far + d_lap
@@ -87,6 +99,7 @@ def _process_single_driver(args):
         drs_all.append(drs_lap)
         throttle_all.append(throttle_lap)
         brake_all.append(brake_lap)
+        tyre_life_all.append(tyre_life_lap)
 
     if not t_all:
         return None
@@ -108,6 +121,7 @@ def _process_single_driver(args):
 
     throttle_all = np.concatenate(throttle_all)[order]
     brake_all = np.concatenate(brake_all)[order]
+    tyre_life_all = np.concatenate(tyre_life_all)[order]
 
     print(f"Completed telemetry for driver: {driver_code}")
     
@@ -121,6 +135,7 @@ def _process_single_driver(args):
             "rel_dist": rel_dist_all,                   
             "lap": lap_numbers,
             "tyre": tyre_compounds,
+            "tyre_life": tyre_life_all,
             "speed": speed_all,
             "gear": gear_all,
             "drs": drs_all,
@@ -237,6 +252,7 @@ def get_race_telemetry(session, session_type='R'):
             data["rel_dist"][order],
             data["lap"][order],
             data["tyre"][order],
+            data.get("tyre_life", np.full_like(data["t"][order], np.nan, dtype=float)),
             data["speed"][order],
             data["gear"][order],
             data["drs"][order],
@@ -246,7 +262,7 @@ def get_race_telemetry(session, session_type='R'):
         
         resampled = [np.interp(timeline, t_sorted, arr) for arr in arrays_to_resample]
         x_resampled, y_resampled, dist_resampled, rel_dist_resampled, lap_resampled, \
-        tyre_resampled, speed_resampled, gear_resampled, drs_resampled, throttle_resampled, brake_resampled = resampled
+        tyre_resampled, tyre_life_resampled, speed_resampled, gear_resampled, drs_resampled, throttle_resampled, brake_resampled = resampled
  
         resampled_data[code] = {
             "t": timeline,
@@ -256,6 +272,7 @@ def get_race_telemetry(session, session_type='R'):
             "rel_dist": rel_dist_resampled,
             "lap": lap_resampled,
             "tyre": tyre_resampled,
+            "tyre_life": tyre_life_resampled,
             "speed": speed_resampled,
             "gear": gear_resampled,
             "drs": drs_resampled,
@@ -326,6 +343,8 @@ def get_race_telemetry(session, session_type='R'):
     # 5. Build the frames + LIVE LEADERBOARD
     frames = []
     num_frames = len(timeline)
+    # Session-wide max tyre life per compound (dynamic baseline for the UI)
+    max_tyre_life_map: dict[int, float] = {}
     
     # Pre-extract data references for faster access
     driver_codes = list(resampled_data.keys())
@@ -336,6 +355,7 @@ def get_race_telemetry(session, session_type='R'):
         snapshot = []
         for code in driver_codes:
             d = driver_arrays[code]
+            tyre_life_val = float(d["tyre_life"][i]) if "tyre_life" in d else float("nan")
             snapshot.append({
                 "code": code,
                 "dist": float(d["dist"][i]),
@@ -344,6 +364,7 @@ def get_race_telemetry(session, session_type='R'):
                 "lap": int(round(d["lap"][i])),
                 "rel_dist": float(d["rel_dist"][i]),
                 "tyre": float(d["tyre"][i]),
+                "tyre_life": tyre_life_val,
                 "speed": float(d['speed'][i]),
                 "gear": int(d['gear'][i]),
                 "drs": int(d['drs'][i]),
@@ -379,6 +400,7 @@ def get_race_telemetry(session, session_type='R'):
                 "lap": car["lap"],
                 "rel_dist": round(car["rel_dist"], 4),
                 "tyre": car["tyre"],
+                "tyre_life": car.get("tyre_life"),
                 "position": position,
                 "speed": car['speed'],
                 "gear": car['gear'],
@@ -386,6 +408,18 @@ def get_race_telemetry(session, session_type='R'):
                 "throttle": car['throttle'],
                 "brake": car['brake'],
             }
+
+            # Update max_tyre_life_map baseline
+            tl = car.get("tyre_life")
+            if tl is not None:
+                try:
+                    if not np.isnan(float(tl)):
+                        comp = int(round(float(car.get("tyre", -1))))
+                        prev = max_tyre_life_map.get(comp, 0.0)
+                        if float(tl) > prev:
+                            max_tyre_life_map[comp] = float(tl)
+                except Exception:
+                    pass
 
         weather_snapshot = {}
         if weather_resampled:
@@ -425,6 +459,7 @@ def get_race_telemetry(session, session_type='R'):
             "driver_colors": get_driver_colors(session),
             "track_statuses": formatted_track_statuses,
             "total_laps": int(max_lap_number),
+            "max_tyre_life_map": max_tyre_life_map,
         }, f, protocol=pickle.HIGHEST_PROTOCOL)
 
     print("Saved Successfully!")
@@ -434,6 +469,7 @@ def get_race_telemetry(session, session_type='R'):
         "driver_colors": get_driver_colors(session),
         "track_statuses": formatted_track_statuses,
         "total_laps": int(max_lap_number),
+        "max_tyre_life_map": max_tyre_life_map,
     }
 
 
